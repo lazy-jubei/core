@@ -3,7 +3,7 @@ name: Flatpak VSDX package
 on:
   workflow_dispatch:
   push:
-    branches: [libreoffice-26-8-0-extras]
+    branches: [libreoffice-26-8-4-extras]
 
 permissions:
   contents: read
