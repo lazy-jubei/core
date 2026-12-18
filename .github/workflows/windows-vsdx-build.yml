@@ -271,13 +271,15 @@ jobs:
           # during this very build), so create it and place the native ninja
           # there for Meson's own PATH search to find. A copy in the lo-root is
           # kept as a fallback for the second PATH entry.
-          cp /mingw64/bin/ninja.exe "$PWD/ninja.exe"
+          cp -f /mingw64/bin/ninja.exe "$PWD/ninja.exe"
           mkdir -p instdir/program
-          cp /mingw64/bin/ninja.exe instdir/program/ninja.exe
-          # Also place an extensionless "ninja" in instdir/program so a PATH
-          # search finds it even if the Meson process has an empty PATHEXT.
-          cp /mingw64/bin/ninja.exe instdir/program/ninja
-          echo "Native ninja placed at: $PWD/ninja.exe, instdir/program/ninja.exe and instdir/program/ninja"
+          # Only install ninja.exe here: MSYS2/Cygwin resolves an extensionless
+          # "ninja" to an existing "ninja.exe", so copying both names into the
+          # same directory fails with "File exists". The NINJA env var below
+          # names the lo-root ninja.exe explicitly, and instdir/program/ninja.exe
+          # is found through PATHEXT.
+          cp -f /mingw64/bin/ninja.exe instdir/program/ninja.exe
+          echo "Native ninja placed at: $PWD/ninja.exe and instdir/program/ninja.exe"
           # Primary fix: set NINJA to the full path of the ninja we placed in
           # the lo root. Meson (detect_ninja_command_and_version) uses NINJA
           # exclusively when it is set, and a full path is resolved by checking
@@ -392,7 +394,7 @@ jobs:
           echo "=== ninja env dump (instdir/program) ==="
           cat instdir/program/ninja_env_dump.txt 2>/dev/null || echo "(no dump in instdir/program)"
           echo "=== instdir/program ninja check (after build) ==="
-          ls -la instdir/program/ninja.exe instdir/program/ninja 2>/dev/null || echo "ninja NOT in instdir/program after build"
+          ls -la instdir/program/ninja.exe 2>/dev/null || echo "ninja NOT in instdir/program after build"
           echo "=== meson-log.txt (ninja detection details) ==="
           tail -30 workdir/UnpackedTarball/harfbuzz/builddir/meson-logs/meson-log.txt 2>/dev/null || echo "(no meson-log.txt)"
           cp -f workdir/UnpackedTarball/harfbuzz/builddir/meson-logs/meson-log.txt "$PWD/meson-log.txt" 2>/dev/null || true
@@ -490,14 +492,13 @@ jobs:
         shell: msys2 {0}
         run: |
           set -eux
-          # The "Build Meson prerequisites" step placed ninja (ninja.exe and an
-          # extensionless copy) inside instdir/program and a sitecustomize.py
-          # diagnostic into instdir/program and the meson dir so the bundled
-          # Meson could find its Ninja backend. All Meson-driven builds are
-          # done by now; these are build-time helpers, not part of the
-          # product, so remove them before the install tree is verified and
-          # packaged.
-          rm -f instdir/program/ninja.exe instdir/program/ninja
+          # The "Build Meson prerequisites" step placed ninja.exe inside
+          # instdir/program and a sitecustomize.py diagnostic into
+          # instdir/program and the meson dir so the bundled Meson could find
+          # its Ninja backend. All Meson-driven builds are done by now; these
+          # are build-time helpers, not part of the product, so remove them
+          # before the install tree is verified and packaged.
+          rm -f instdir/program/ninja.exe
           rm -f instdir/program/sitecustomize.py workdir/UnpackedTarball/meson/sitecustomize.py
 
       - name: Verify the portable program
