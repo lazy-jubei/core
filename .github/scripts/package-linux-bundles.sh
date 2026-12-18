@@ -102,9 +102,9 @@ EOF
 
     appimagetool="$work_directory/appimagetool-x86_64.AppImage"
     curl --fail --location --retry 3 \
-        https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage \
+        https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \
         --output "$appimagetool"
-    echo "a6d71e2b6cd66f8e8d16c37ad164658985e0cf5fcaa950c90a482890cb9d13e0  $appimagetool" | sha256sum --check
+    echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $appimagetool" | sha256sum --check
     chmod +x "$appimagetool"
     appimage="$artifact_directory/LibreOfficeDev-VSDX-x86_64.AppImage"
     ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$appimagetool" "$appimage_directory" "$appimage"
