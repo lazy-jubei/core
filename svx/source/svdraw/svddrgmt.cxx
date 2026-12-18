@@ -770,6 +770,24 @@ bool smartGuideUpdateDisplay(
     rState.aPrevSig = aSig;
     return bChanged;
 }
+
+bool isObjectResizeHandleKind(SdrHdlKind eHdl)
+{
+    switch (eHdl)
+    {
+        case SdrHdlKind::UpperLeft:
+        case SdrHdlKind::Upper:
+        case SdrHdlKind::UpperRight:
+        case SdrHdlKind::Left:
+        case SdrHdlKind::Right:
+        case SdrHdlKind::LowerLeft:
+        case SdrHdlKind::Lower:
+        case SdrHdlKind::LowerRight:
+            return true;
+        default:
+            return false;
+    }
+}
 }
 
 SdrDragMethod::SdrDragMethod(SdrDragView& rNewView)
@@ -1535,6 +1553,9 @@ bool SdrDragObjOwn::BeginSdrDrag()
         {
             if(pObj->beginSpecialDrag(DragStat()))
             {
+                if (isObjectResizeHandleKind(GetDragHdlKind()))
+                    smartGuideBegin(true);
+
                 // create initial clone to have a start visualization
                 mxClone = pObj->getFullDragClone();
                 mxClone->applySpecialDrag(DragStat());
@@ -1562,10 +1583,115 @@ void SdrDragObjOwn::MoveSdrDrag(const Point& rNoSnapPnt)
         // No page view available.  Bail out.
         return;
 
+    const SdrHdlKind eHdl(GetDragHdlKind());
+    const bool bResizeHandle(isObjectResizeHandleKind(eHdl));
+    const tools::Rectangle aOrigRect(GetMarkedRect());
+    const Point aStart(DragStat().GetStart());
+    Point aRef;
+    bool bXFixed(false);
+    bool bYFixed(false);
+
+    if (bResizeHandle)
+    {
+        switch (eHdl)
+        {
+            case SdrHdlKind::UpperLeft:
+                aRef = Point(aOrigRect.Right(), aOrigRect.Bottom());
+                break;
+            case SdrHdlKind::Upper:
+                aRef = Point((aOrigRect.Left() + aOrigRect.Right()) / 2, aOrigRect.Bottom());
+                bXFixed = true;
+                break;
+            case SdrHdlKind::UpperRight:
+                aRef = Point(aOrigRect.Left(), aOrigRect.Bottom());
+                break;
+            case SdrHdlKind::Left:
+                aRef = Point(aOrigRect.Right(), (aOrigRect.Top() + aOrigRect.Bottom()) / 2);
+                bYFixed = true;
+                break;
+            case SdrHdlKind::Right:
+                aRef = Point(aOrigRect.Left(), (aOrigRect.Top() + aOrigRect.Bottom()) / 2);
+                bYFixed = true;
+                break;
+            case SdrHdlKind::LowerLeft:
+                aRef = Point(aOrigRect.Right(), aOrigRect.Top());
+                break;
+            case SdrHdlKind::Lower:
+                aRef = Point((aOrigRect.Left() + aOrigRect.Right()) / 2, aOrigRect.Top());
+                bXFixed = true;
+                break;
+            case SdrHdlKind::LowerRight:
+                aRef = Point(aOrigRect.Left(), aOrigRect.Top());
+                break;
+            default:
+                break;
+        }
+        bXFixed = bXFixed || DragStat().IsHorFixed();
+        bYFixed = bYFixed || DragStat().IsVerFixed();
+    }
+
+    SdrSnap eHandleSnap(SdrSnap::NOTSNAPPED);
     if(!DragStat().IsNoSnap())
     {
-        SnapPos(aPnt);
+        eHandleSnap = SnapPos(aPnt);
     }
+
+    SmartGuideMatch aSmartX;
+    SmartGuideMatch aSmartY;
+    if (bResizeHandle && smartGuideActive())
+    {
+        const Size& rMagnSiz = getSdrDragView().GetSnapMagnetic();
+        aSmartX = SdrSmartGuide::findResizeAxisMatch(
+            aOrigRect, aStart, aRef, rNoSnapPnt,
+            smartGuideState().aCandidates, true,
+            bXFixed, 1.0, double(rMagnSiz.Width()));
+        aSmartY = SdrSmartGuide::findResizeAxisMatch(
+            aOrigRect, aStart, aRef, rNoSnapPnt,
+            smartGuideState().aCandidates, false,
+            bYFixed, 1.0, double(rMagnSiz.Height()));
+
+        // aspect-ratio-constrained resize (e.g. Shift): re-rank the
+        // candidates with the consistent proportional cross factor,
+        // mirroring the constraint applied by ImpCommonDragCalcRect
+        const tools::Long nXDivC(std::abs(aStart.X() - aRef.X()));
+        const tools::Long nYDivC(std::abs(aStart.Y() - aRef.Y()));
+        bool bAspect = getSdrDragView().IsOrtho() || !getSdrDragView().IsResizeAllowed();
+        if (!bXFixed && !bYFixed && (nXDivC <= 1 || nYDivC <= 1))
+            bAspect = false;
+        if (bAspect && (aSmartX.bValid || aSmartY.bValid))
+        {
+            const double nDivX(double(aStart.X() - aRef.X()));
+            const double nDivY(double(aStart.Y() - aRef.Y()));
+            if (aSmartX.bValid && std::abs(nDivX) >= 1e-9)
+            {
+                const double fFactX(
+                    (double(rNoSnapPnt.X()) + aSmartX.nDelta - double(aRef.X())) / nDivX);
+                aSmartX = SdrSmartGuide::findResizeAxisMatch(
+                    aOrigRect, aStart, aRef, rNoSnapPnt,
+                    smartGuideState().aCandidates, true,
+                    bXFixed, fFactX, double(rMagnSiz.Width()));
+            }
+            if (aSmartY.bValid && std::abs(nDivY) >= 1e-9)
+            {
+                const double fFactY(
+                    (double(rNoSnapPnt.Y()) + aSmartY.nDelta - double(aRef.Y())) / nDivY);
+                aSmartY = SdrSmartGuide::findResizeAxisMatch(
+                    aOrigRect, aStart, aRef, rNoSnapPnt,
+                    smartGuideState().aCandidates, false,
+                    bYFixed, fFactY, double(rMagnSiz.Height()));
+            }
+        }
+
+        const tools::Long nSnapDx(aPnt.X() - rNoSnapPnt.X());
+        const tools::Long nSnapDy(aPnt.Y() - rNoSnapPnt.Y());
+        if (aSmartX.bValid && (!(eHandleSnap & SdrSnap::XSNAPPED)
+                              || std::abs(aSmartX.nDelta) < std::abs(nSnapDx)))
+            aPnt.setX(rNoSnapPnt.X() + aSmartX.nDelta);
+        if (aSmartY.bValid && (!(eHandleSnap & SdrSnap::YSNAPPED)
+                              || std::abs(aSmartY.nDelta) < std::abs(nSnapDy)))
+            aPnt.setY(rNoSnapPnt.Y() + aSmartY.nDelta);
+    }
+
     if(getSdrDragView().IsOrtho())
     {
         if (DragStat().IsOrtho8Possible())
@@ -1611,6 +1737,51 @@ void SdrDragObjOwn::MoveSdrDrag(const Point& rNoSnapPnt)
         GetDragObj()->SetMergedItem(makeSdrTextAutoGrowWidthItem(bNewAutoGrowWidth));
     }
 
+    SmartGuideMatch aDisplayX;
+    SmartGuideMatch aDisplayY;
+    if (bResizeHandle && smartGuideActive() && (aSmartX.bValid || aSmartY.bValid))
+    {
+        const tools::Rectangle aFinalRect(mxClone->GetSnapRect());
+        const auto movingX = [&](const tools::Rectangle& r) -> tools::Long {
+            if (eHdl == SdrHdlKind::UpperLeft || eHdl == SdrHdlKind::Left
+                || eHdl == SdrHdlKind::LowerLeft)
+                return r.Left();
+            if (eHdl == SdrHdlKind::UpperRight || eHdl == SdrHdlKind::Right
+                || eHdl == SdrHdlKind::LowerRight)
+                return r.Right();
+            return (r.Left() + r.Right()) / 2;
+        };
+        const auto movingY = [&](const tools::Rectangle& r) -> tools::Long {
+            if (eHdl == SdrHdlKind::UpperLeft || eHdl == SdrHdlKind::Upper
+                || eHdl == SdrHdlKind::UpperRight)
+                return r.Top();
+            if (eHdl == SdrHdlKind::LowerLeft || eHdl == SdrHdlKind::Lower
+                || eHdl == SdrHdlKind::LowerRight)
+                return r.Bottom();
+            return (r.Top() + r.Bottom()) / 2;
+        };
+        const Point aFinalHandle(movingX(aFinalRect), movingY(aFinalRect));
+        const double fCrossForX(aOrigRect.GetHeight() != 0
+            ? double(aFinalRect.GetHeight()) / double(aOrigRect.GetHeight()) : 1.0);
+        const double fCrossForY(aOrigRect.GetWidth() != 0
+            ? double(aFinalRect.GetWidth()) / double(aOrigRect.GetWidth()) : 1.0);
+        if (aSmartX.bValid && !bXFixed)
+            aDisplayX = validateSmartGuideMatch(aSmartX, [&] {
+                return SdrSmartGuide::findResizeAxisMatch(
+                    aOrigRect, aStart, aRef, aFinalHandle,
+                    smartGuideState().aCandidates, true,
+                    bXFixed, fCrossForX, 0.0);
+            });
+        if (aSmartY.bValid && !bYFixed)
+            aDisplayY = validateSmartGuideMatch(aSmartY, [&] {
+                return SdrSmartGuide::findResizeAxisMatch(
+                    aOrigRect, aStart, aRef, aFinalHandle,
+                    smartGuideState().aCandidates, false,
+                    bYFixed, fCrossForY, 0.0);
+            });
+    }
+
+    smartGuideUpdateDisplay(smartGuideState(), true, aDisplayX, aDisplayY);
     Show();
 }
 

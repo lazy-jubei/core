@@ -16,6 +16,7 @@
 #include <svx/svdpage.hxx>
 #include <svx/svdobj.hxx>
 #include <svx/svdorect.hxx>
+#include <svx/svdoashp.hxx>
 #include <svx/svdview.hxx>
 #include <svx/svddrgv.hxx>
 #include <svx/svddrgmt.hxx>
@@ -114,6 +115,14 @@ private:
         return pRect;
     }
 
+    rtl::Reference<SdrObjCustomShape> addCustomShape(Env& rEnv, const tools::Rectangle& rRect)
+    {
+        auto pShape(new SdrObjCustomShape(*rEnv.pModel));
+        pShape->SetLogicRect(rRect);
+        rEnv.pPage->NbcInsertObject(pShape);
+        return pShape;
+    }
+
 public:
     CPPUNIT_TEST_SUITE(SmartGuideDragTest);
     CPPUNIT_TEST(testMoveCenterGuide);
@@ -127,6 +136,14 @@ public:
     CPPUNIT_TEST(testResizeEqualSizeFeatureOff);
     CPPUNIT_TEST(testResizeAspectRatioConstraint);
     CPPUNIT_TEST(testResizeEqualSizeBothAxes);
+    CPPUNIT_TEST(testResizeEqualHeight);
+    CPPUNIT_TEST(testResizeSizeNearestCandidate);
+    CPPUNIT_TEST(testResizeSizeToleranceInclusive);
+    CPPUNIT_TEST(testResizeSizeOutsideTolerance);
+    CPPUNIT_TEST(testResizeSizeCompetingEdge);
+    CPPUNIT_TEST(testResizeEqualSizeCustomShape);
+    CPPUNIT_TEST(testResizeEqualSizeCustomShapeFeatureOff);
+    CPPUNIT_TEST(testResizeEqualSizeCustomShapeAspect);
     CPPUNIT_TEST_SUITE_END();
 
 private:
@@ -141,6 +158,14 @@ private:
     void testResizeEqualSizeFeatureOff();
     void testResizeAspectRatioConstraint();
     void testResizeEqualSizeBothAxes();
+    void testResizeEqualHeight();
+    void testResizeSizeNearestCandidate();
+    void testResizeSizeToleranceInclusive();
+    void testResizeSizeOutsideTolerance();
+    void testResizeSizeCompetingEdge();
+    void testResizeEqualSizeCustomShape();
+    void testResizeEqualSizeCustomShapeFeatureOff();
+    void testResizeEqualSizeCustomShapeAspect();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(SmartGuideDragTest);
@@ -435,6 +460,234 @@ void SmartGuideDragTest::testResizeEqualSizeBothAxes()
     const tools::Rectangle& rSnap = pMover->GetSnapRect();
     CPPUNIT_ASSERT_EQUAL(tools::Long(140), rSnap.Right() - rSnap.Left());
     CPPUNIT_ASSERT_EQUAL(tools::Long(80), rSnap.Bottom() - rSnap.Top());
+}
+
+// equal height from a side handle: the bottom handle of a 100x50
+// shape is dragged to 74 (displacement 6); the 140x80 candidate
+// engages on the height axis and leaves the width locked
+void SmartGuideDragTest::testResizeEqualHeight()
+{
+    Env aEnv;
+    makeEnv(aEnv);
+    makeFixtureDeterministic(aEnv);
+    rtl::Reference<SdrRectObj> pCandidate =
+        addRect(aEnv, tools::Rectangle(Point(500, 300), Point(640, 380)));
+    rtl::Reference<SdrRectObj> pMover =
+        addRect(aEnv, tools::Rectangle(Point(0, 0), Point(100, 50)));
+
+    SdrView& rView = *aEnv.pView;
+    rView.SetSmartGuidesEnabled(true);
+    rView.MarkObj(pMover.get(), rView.GetSdrPageView());
+
+    SdrHdl* pHdl = rView.GetHdlList().GetHdl(SdrHdlKind::Lower);
+    CPPUNIT_ASSERT(pHdl != nullptr);
+    CPPUNIT_ASSERT(rView.BegDragObj(pHdl->GetPos(), aEnv.pDevice, pHdl));
+    CPPUNIT_ASSERT(dynamic_cast<SdrDragResize*>(rView.GetDragMethod()) != nullptr);
+    rView.MovDragObj(Point(50, 74));
+    rView.EndDragObj(false);
+
+    const tools::Rectangle& rSnap = pMover->GetSnapRect();
+    CPPUNIT_ASSERT_EQUAL(tools::Long(100), rSnap.Right() - rSnap.Left());
+    CPPUNIT_ASSERT_EQUAL(tools::Long(80), rSnap.Bottom() - rSnap.Top());
+}
+
+// the nearest candidate wins by displacement: candidate widths
+// 130 (desired 130, displacement 2) and 140 (desired 140,
+// displacement 8) are both within the magnetic 8, the 130 one wins
+void SmartGuideDragTest::testResizeSizeNearestCandidate()
+{
+    Env aEnv;
+    makeEnv(aEnv);
+    makeFixtureDeterministic(aEnv);
+    rtl::Reference<SdrRectObj> pCandidate130 =
+        addRect(aEnv, tools::Rectangle(Point(500, 300), Point(630, 380)));
+    rtl::Reference<SdrRectObj> pCandidate140 =
+        addRect(aEnv, tools::Rectangle(500, 500, 640, 580));
+    rtl::Reference<SdrRectObj> pMover =
+        addRect(aEnv, tools::Rectangle(Point(0, 0), Point(100, 50)));
+
+    SdrView& rView = *aEnv.pView;
+    rView.SetSmartGuidesEnabled(true);
+    rView.MarkObj(pMover.get(), rView.GetSdrPageView());
+
+    SdrHdl* pHdl = rView.GetHdlList().GetHdl(SdrHdlKind::Right);
+    CPPUNIT_ASSERT(pHdl != nullptr);
+    CPPUNIT_ASSERT(rView.BegDragObj(pHdl->GetPos(), aEnv.pDevice, pHdl));
+    CPPUNIT_ASSERT(dynamic_cast<SdrDragResize*>(rView.GetDragMethod()) != nullptr);
+    rView.MovDragObj(Point(132, 25));
+    rView.EndDragObj(false);
+
+    const tools::Rectangle& rSnap = pMover->GetSnapRect();
+    CPPUNIT_ASSERT_EQUAL(tools::Long(130), rSnap.Right() - rSnap.Left());
+    CPPUNIT_ASSERT_EQUAL(tools::Long(50), rSnap.Bottom() - rSnap.Top());
+}
+
+// the magnetic tolerance is inclusive: a displacement of exactly
+// the magnetic 8 still snaps to the candidate width 140
+void SmartGuideDragTest::testResizeSizeToleranceInclusive()
+{
+    Env aEnv;
+    makeEnv(aEnv);
+    makeFixtureDeterministic(aEnv);
+    rtl::Reference<SdrRectObj> pCandidate =
+        addRect(aEnv, tools::Rectangle(Point(500, 300), Point(640, 380)));
+    rtl::Reference<SdrRectObj> pMover =
+        addRect(aEnv, tools::Rectangle(Point(0, 0), Point(100, 50)));
+
+    SdrView& rView = *aEnv.pView;
+    rView.SetSmartGuidesEnabled(true);
+    rView.MarkObj(pMover.get(), rView.GetSdrPageView());
+
+    SdrHdl* pHdl = rView.GetHdlList().GetHdl(SdrHdlKind::Right);
+    CPPUNIT_ASSERT(pHdl != nullptr);
+    CPPUNIT_ASSERT(rView.BegDragObj(pHdl->GetPos(), aEnv.pDevice, pHdl));
+    CPPUNIT_ASSERT(dynamic_cast<SdrDragResize*>(rView.GetDragMethod()) != nullptr);
+    rView.MovDragObj(Point(148, 25));
+    rView.EndDragObj(false);
+
+    const tools::Rectangle& rSnap = pMover->GetSnapRect();
+    CPPUNIT_ASSERT_EQUAL(tools::Long(140), rSnap.Right() - rSnap.Left());
+}
+
+// just outside the magnetic tolerance the raw handle position applies
+void SmartGuideDragTest::testResizeSizeOutsideTolerance()
+{
+    Env aEnv;
+    makeEnv(aEnv);
+    makeFixtureDeterministic(aEnv);
+    rtl::Reference<SdrRectObj> pCandidate =
+        addRect(aEnv, tools::Rectangle(Point(500, 300), Point(640, 380)));
+    rtl::Reference<SdrRectObj> pMover =
+        addRect(aEnv, tools::Rectangle(Point(0, 0), Point(100, 50)));
+
+    SdrView& rView = *aEnv.pView;
+    rView.SetSmartGuidesEnabled(true);
+    rView.MarkObj(pMover.get(), rView.GetSdrPageView());
+
+    SdrHdl* pHdl = rView.GetHdlList().GetHdl(SdrHdlKind::Right);
+    CPPUNIT_ASSERT(pHdl != nullptr);
+    CPPUNIT_ASSERT(rView.BegDragObj(pHdl->GetPos(), aEnv.pDevice, pHdl));
+    CPPUNIT_ASSERT(dynamic_cast<SdrDragResize*>(rView.GetDragMethod()) != nullptr);
+    rView.MovDragObj(Point(149, 25));
+    rView.EndDragObj(false);
+
+    const tools::Rectangle& rSnap = pMover->GetSnapRect();
+    CPPUNIT_ASSERT_EQUAL(tools::Long(149), rSnap.Right() - rSnap.Left());
+}
+
+// competing edge and size matches on the same axis: the candidate
+// left edge 132 (displacement 2) and the candidate width 140
+// (displacement 6) are both within range; the edge match has the
+// smaller displacement and also the higher kind rank, so it wins
+void SmartGuideDragTest::testResizeSizeCompetingEdge()
+{
+    Env aEnv;
+    makeEnv(aEnv);
+    makeFixtureDeterministic(aEnv);
+    rtl::Reference<SdrRectObj> pCandidate =
+        addRect(aEnv, tools::Rectangle(Point(132, 300), Point(272, 380)));
+    rtl::Reference<SdrRectObj> pMover =
+        addRect(aEnv, tools::Rectangle(Point(0, 0), Point(100, 50)));
+
+    SdrView& rView = *aEnv.pView;
+    rView.SetSmartGuidesEnabled(true);
+    rView.MarkObj(pMover.get(), rView.GetSdrPageView());
+
+    SdrHdl* pHdl = rView.GetHdlList().GetHdl(SdrHdlKind::Right);
+    CPPUNIT_ASSERT(pHdl != nullptr);
+    CPPUNIT_ASSERT(rView.BegDragObj(pHdl->GetPos(), aEnv.pDevice, pHdl));
+    CPPUNIT_ASSERT(dynamic_cast<SdrDragResize*>(rView.GetDragMethod()) != nullptr);
+    rView.MovDragObj(Point(134, 25));
+    rView.EndDragObj(false);
+
+    const tools::Rectangle& rSnap = pMover->GetSnapRect();
+    CPPUNIT_ASSERT_EQUAL(tools::Long(132), rSnap.Right() - rSnap.Left());
+    CPPUNIT_ASSERT_EQUAL(tools::Long(50), rSnap.Bottom() - rSnap.Top());
+}
+
+// created Draw shapes are CustomShapes: their frame-handle resize uses
+// the object's special drag (SdrDragObjOwn), which must apply the same
+// equal-size smart guide as SdrDragResize
+void SmartGuideDragTest::testResizeEqualSizeCustomShape()
+{
+    Env aEnv;
+    makeEnv(aEnv);
+    makeFixtureDeterministic(aEnv);
+    rtl::Reference<SdrRectObj> pCandidate =
+        addRect(aEnv, tools::Rectangle(Point(500, 300), Point(640, 380)));
+    rtl::Reference<SdrObjCustomShape> pMover =
+        addCustomShape(aEnv, tools::Rectangle(Point(0, 0), Point(100, 50)));
+
+    SdrView& rView = *aEnv.pView;
+    rView.SetSmartGuidesEnabled(true);
+    rView.MarkObj(pMover.get(), rView.GetSdrPageView());
+
+    SdrHdl* pHdl = rView.GetHdlList().GetHdl(SdrHdlKind::Right);
+    CPPUNIT_ASSERT(pHdl != nullptr);
+    CPPUNIT_ASSERT(rView.BegDragObj(pHdl->GetPos(), aEnv.pDevice, pHdl));
+    CPPUNIT_ASSERT(dynamic_cast<SdrDragObjOwn*>(rView.GetDragMethod()) != nullptr);
+    rView.MovDragObj(Point(134, 25));
+    rView.EndDragObj(false);
+
+    const tools::Rectangle& rSnap = pMover->GetSnapRect();
+    CPPUNIT_ASSERT_EQUAL(tools::Long(140), rSnap.Right() - rSnap.Left());
+    CPPUNIT_ASSERT_EQUAL(tools::Long(50), rSnap.Bottom() - rSnap.Top());
+}
+
+// with the feature off the CustomShape special drag keeps the raw
+// handle position (width 134)
+void SmartGuideDragTest::testResizeEqualSizeCustomShapeFeatureOff()
+{
+    Env aEnv;
+    makeEnv(aEnv);
+    makeFixtureDeterministic(aEnv);
+    rtl::Reference<SdrRectObj> pCandidate =
+        addRect(aEnv, tools::Rectangle(Point(500, 300), Point(640, 380)));
+    rtl::Reference<SdrObjCustomShape> pMover =
+        addCustomShape(aEnv, tools::Rectangle(Point(0, 0), Point(100, 50)));
+
+    SdrView& rView = *aEnv.pView;
+    rView.MarkObj(pMover.get(), rView.GetSdrPageView());
+
+    SdrHdl* pHdl = rView.GetHdlList().GetHdl(SdrHdlKind::Right);
+    CPPUNIT_ASSERT(pHdl != nullptr);
+    CPPUNIT_ASSERT(rView.BegDragObj(pHdl->GetPos(), aEnv.pDevice, pHdl));
+    CPPUNIT_ASSERT(dynamic_cast<SdrDragObjOwn*>(rView.GetDragMethod()) != nullptr);
+    rView.MovDragObj(Point(134, 25));
+    rView.EndDragObj(false);
+
+    const tools::Rectangle& rSnap = pMover->GetSnapRect();
+    CPPUNIT_ASSERT_EQUAL(tools::Long(134), rSnap.Right() - rSnap.Left());
+    CPPUNIT_ASSERT_EQUAL(tools::Long(50), rSnap.Bottom() - rSnap.Top());
+}
+
+// aspect-ratio constraint on the CustomShape special-drag path: the
+// x size match 140 is kept and the height follows the raw ratio 2.0
+void SmartGuideDragTest::testResizeEqualSizeCustomShapeAspect()
+{
+    Env aEnv;
+    makeEnv(aEnv);
+    makeFixtureDeterministic(aEnv);
+    rtl::Reference<SdrRectObj> pCandidate =
+        addRect(aEnv, tools::Rectangle(Point(500, 300), Point(640, 380)));
+    rtl::Reference<SdrObjCustomShape> pMover =
+        addCustomShape(aEnv, tools::Rectangle(Point(0, 0), Point(100, 50)));
+
+    SdrView& rView = *aEnv.pView;
+    rView.SetSmartGuidesEnabled(true);
+    rView.SetOrtho(true);
+    rView.MarkObj(pMover.get(), rView.GetSdrPageView());
+
+    SdrHdl* pHdl = rView.GetHdlList().GetHdl(SdrHdlKind::LowerRight);
+    CPPUNIT_ASSERT(pHdl != nullptr);
+    CPPUNIT_ASSERT(rView.BegDragObj(pHdl->GetPos(), aEnv.pDevice, pHdl));
+    CPPUNIT_ASSERT(dynamic_cast<SdrDragObjOwn*>(rView.GetDragMethod()) != nullptr);
+    rView.MovDragObj(Point(134, 67));
+    rView.EndDragObj(false);
+
+    const tools::Rectangle& rSnap = pMover->GetSnapRect();
+    CPPUNIT_ASSERT_EQUAL(tools::Long(140), rSnap.Right() - rSnap.Left());
+    CPPUNIT_ASSERT_EQUAL(tools::Long(70), rSnap.Bottom() - rSnap.Top());
 }
 
 } // end of anonymous namespace
